@@ -2,88 +2,282 @@
 import './scss/styles.scss';
 
 import { Api } from './components/base/Api';
+import { EventEmitter } from './components/base/Events';
+
 import { Products } from './components/Models/Products';
 import { Basket } from './components/Models/Basket';
 import { Buyer } from './components/Models/Buyer';
+
 import { ApiClient } from './components/ApiClient';
 
-import { API_URL } from './utils/constants';
-import { apiProducts } from './utils/data';
+import { Modal } from './components/View/Modal';
+import { Header } from './components/View/Header';
+import { CardCatalog } from './components/View/CardCatalog';
+import { CardPreview } from './components/View/CardPreview';
+import { CardBasket } from './components/View/CardBasket';
+import { BasketView } from './components/View/BasketView';
+import { OrderForm } from './components/View/OrderForm';
+import { ContactsForm } from './components/View/ContactsForm';
+import { Success } from './components/View/Success';
 
-// Создаём экземпляры моделей
+import { API_URL } from './utils/constants';
+import { ensureElement } from './utils/utils';
+
+import type { IBuyer, IProduct, IOrderRequest, TPayment } from './types';
+
+// Модели и сервисы
 const products = new Products();
 const basket = new Basket();
 const buyer = new Buyer();
 
-// Моковые товары из data.ts
-const mockProducts = apiProducts.items;
+const events = new EventEmitter();
+const apiClient = new ApiClient(new Api(API_URL));
 
-// Проверяем модель Products
-console.log('--- ТЕСТ МОДЕЛИ PRODUCTS ---');
+// Основные элементы страницы
+const gallery = ensureElement<HTMLElement>('.gallery');
+const header = new Header(ensureElement<HTMLElement>('.header'), events);
+const modal = new Modal(ensureElement<HTMLElement>('#modal-container'), events);
 
-products.setProducts(mockProducts);
-console.log('Список товаров:', products.getProducts());
+let orderForm: OrderForm | null = null;
+let contactsForm: ContactsForm | null = null;
 
-console.log(
-    'Поиск товара по ID:',
-    products.getProductById(mockProducts[0].id)
-);
+// Вспомогательные функции
+function updateBasketCounter(): void {
+    header.render({ count: basket.getCount() });
+}
 
-products.setSelectedProduct(mockProducts[0]);
-console.log('Выбранный товар:', products.getSelectedProduct());
+function getErrors(fields: (keyof IBuyer)[]): string[] {
+    const validation = buyer.validate();
 
-// Проверяем модель Basket
-console.log('--- ТЕСТ МОДЕЛИ BASKET ---');
+    return fields
+        .map((field) => validation[field])
+        .filter((error): error is string => Boolean(error));
+}
 
-basket.addItem(mockProducts[0]);
-basket.addItem(mockProducts[1]);
+// Отображение каталога
+function renderCatalog(): void {
+    const cards = products.getProducts().map((product) => {
+        return new CardCatalog(events).render(product);
+    });
 
-console.log('Товары в корзине:', basket.getItems());
-console.log('Количество товаров:', basket.getCount());
-console.log('Общая стоимость:', basket.getTotal());
-console.log('Есть ли товар:', basket.hasItem(mockProducts[0].id));
+    gallery.replaceChildren(...cards);
+}
 
-basket.removeItem(mockProducts[0].id);
-console.log('Корзина после удаления:', basket.getItems());
+// Открытие карточки товара
+function showProduct(product: IProduct): void {
+    products.setSelectedProduct(product);
 
-basket.clear();
-console.log('Корзина после очистки:', basket.getItems());
+    const card = new CardPreview(events);
 
-// Проверяем модель Buyer
-console.log('--- ТЕСТ МОДЕЛИ BUYER ---');
+    modal.setContent(card.render({
+        ...product,
+        inBasket: basket.hasItem(product.id)
+    }));
 
-console.log('Начальные данные:', buyer.getBuyer());
-console.log('Ошибки при пустых данных:', buyer.validate());
+    modal.open();
+}
 
-buyer.setBuyer({ payment: 'card' });
-buyer.setBuyer({ email: 'test@mail.ru' });
-buyer.setBuyer({ phone: '+79991234567' });
-buyer.setBuyer({ address: 'Москва, улица Тестовая, 1' });
+// Открытие корзины
+function showBasket(): void {
+    const items = basket.getItems().map((product, index) => {
+        return new CardBasket(events).render({
+            ...product,
+            index: index + 1
+        });
+    });
 
-console.log('Данные после заполнения:', buyer.getBuyer());
-console.log('Ошибки после заполнения:', buyer.validate());
+    const view = new BasketView(events);
 
-buyer.clear();
-console.log('Данные после очистки:', buyer.getBuyer());
+    modal.setContent(view.render({
+        items,
+        total: basket.getTotal()
+    }));
 
-// Создаём коммуникационный класс
-const api = new Api(API_URL);
-const apiClient = new ApiClient(api);
+    modal.open();
+}
 
-// Получаем каталог с сервера
+// Первый шаг оформления заказа
+function showOrderForm(): void {
+    orderForm = new OrderForm(events);
+    contactsForm = null;
+
+    const data = buyer.getBuyer();
+    const errors = getErrors(['payment', 'address']);
+
+    orderForm.update({
+        payment: data.payment,
+        address: data.address,
+        valid: errors.length === 0,
+        errors
+    });
+
+    modal.setContent(orderForm.render());
+    modal.open();
+}
+
+// Второй шаг оформления заказа
+function showContactsForm(): void {
+    contactsForm = new ContactsForm(events);
+    orderForm = null;
+
+    const data = buyer.getBuyer();
+    const errors = getErrors(['email', 'phone']);
+
+    contactsForm.update({
+        email: data.email,
+        phone: data.phone,
+        valid: errors.length === 0,
+        errors
+    });
+
+    modal.setContent(contactsForm.render());
+    modal.open();
+}
+
+// Отправка заказа
+async function submitOrder(): Promise<void> {
+    const errors = Object.values(buyer.validate())
+        .filter((error): error is string => Boolean(error));
+
+    if (errors.length > 0 || basket.getCount() === 0) {
+        contactsForm?.update({ valid: false, errors });
+        return;
+    }
+
+    const order: IOrderRequest = {
+        ...buyer.getBuyer(),
+        total: basket.getTotal(),
+        items: basket.getItems().map((item) => item.id)
+    };
+
+    try {
+        const response = await apiClient.createOrder(order);
+
+        basket.clear();
+        buyer.clear();
+        updateBasketCounter();
+
+        orderForm = null;
+        contactsForm = null;
+
+        const success = new Success(events);
+        modal.setContent(success.render({ total: response.total }));
+        modal.open();
+    } catch (error: unknown) {
+        const message = error instanceof Error
+            ? error.message
+            : String(error);
+
+        contactsForm?.update({
+            valid: false,
+            errors: [message]
+        });
+    }
+}
+
+// Выбор товара
+events.on<{ id: string }>('card:select', ({ id }) => {
+    const product = products.getProductById(id);
+
+    if (product) showProduct(product);
+});
+
+// Добавление или удаление товара
+events.on<{ id: string }>('card:buy', ({ id }) => {
+    const product = products.getProductById(id);
+
+    if (!product || product.price === null) return;
+
+    if (basket.hasItem(id)) {
+        basket.removeItem(id);
+    } else {
+        basket.addItem(product);
+    }
+
+    updateBasketCounter();
+    showProduct(product);
+});
+
+// Работа с корзиной
+events.on('basket:open', showBasket);
+
+events.on<{ id: string }>('basket:remove', ({ id }) => {
+    basket.removeItem(id);
+    updateBasketCounter();
+    showBasket();
+});
+
+events.on('basket:checkout', showOrderForm);
+
+// Изменение способа оплаты и адреса
+events.on<{ field: string; value: string }>('order:change', ({ field, value }) => {
+    if (field === 'payment') {
+        buyer.setBuyer({ payment: value as TPayment });
+    }
+
+    if (field === 'address') {
+        buyer.setBuyer({ address: value });
+    }
+
+    const data = buyer.getBuyer();
+    const errors = getErrors(['payment', 'address']);
+
+    orderForm?.update({
+        payment: data.payment,
+        address: data.address,
+        valid: errors.length === 0,
+        errors
+    });
+});
+
+// Переход к контактным данным
+events.on('order:submit', () => {
+    const errors = getErrors(['payment', 'address']);
+
+    if (errors.length > 0) {
+        orderForm?.update({ valid: false, errors });
+        return;
+    }
+
+    showContactsForm();
+});
+
+// Изменение контактных данных
+events.on<{ field: string; value: string }>('contacts:change', ({ field, value }) => {
+    if (field === 'email') buyer.setBuyer({ email: value });
+    if (field === 'phone') buyer.setBuyer({ phone: value });
+
+    const data = buyer.getBuyer();
+    const errors = getErrors(['email', 'phone']);
+
+    contactsForm?.update({
+        email: data.email,
+        phone: data.phone,
+        valid: errors.length === 0,
+        errors
+    });
+});
+
+// Подтверждение заказа
+events.on('contacts:submit', () => {
+    void submitOrder();
+});
+
+// Закрытие модальных окон
+events.on('modal:close', () => modal.close());
+events.on('success:close', () => modal.close());
+
+// Загрузка каталога с сервера
 async function loadProducts(): Promise<void> {
-    console.log('--- ПОЛУЧЕНИЕ ТОВАРОВ С СЕРВЕРА ---');
-
     try {
         const response = await apiClient.getProducts();
 
         products.setProducts(response.items);
-
-        console.log('Количество товаров на сервере:', response.total);
-        console.log('Полученный каталог:', products.getProducts());
-    } catch (error) {
-        console.error('Ошибка при получении каталога:', error);
+        renderCatalog();
+    } catch {
+        gallery.textContent = 'Не удалось загрузить каталог. Попробуйте обновить страницу.';
     }
 }
 
-loadProducts();
+updateBasketCounter();
+void loadProducts();
