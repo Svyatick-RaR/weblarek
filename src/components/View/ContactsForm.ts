@@ -46,11 +46,17 @@ export class ContactsForm extends Form<IContactsFormData> {
     }
 
     update(data: Partial<IContactsFormData>): void {
-        if (data.email !== undefined) {
+        if (
+            data.email !== undefined &&
+            this.emailInput.value !== data.email
+        ) {
             this.emailInput.value = data.email;
         }
 
-        if (data.phone !== undefined) {
+        if (
+            data.phone !== undefined &&
+            this.phoneInput.value !== data.phone
+        ) {
             this.phoneInput.value = data.phone;
         }
 

@@ -71,7 +71,10 @@ export class OrderForm extends Form<IOrderFormData> {
             );
         }
 
-        if (data.address !== undefined) {
+        if (
+            data.address !== undefined &&
+            this.addressInput.value !== data.address
+        ) {
             this.addressInput.value = data.address;
         }
 

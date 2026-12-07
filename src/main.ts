@@ -23,29 +23,36 @@ import { Success } from './components/View/Success';
 import { API_URL } from './utils/constants';
 import { ensureElement } from './utils/utils';
 
-import type { IBuyer, IProduct, IOrderRequest, TPayment } from './types';
+import type { IBuyer, IOrderRequest, TPayment } from './types';
 
-// Модели и сервисы
-const products = new Products();
-const basket = new Basket();
-const buyer = new Buyer();
-
+// Брокер событий, модели и API-клиент
 const events = new EventEmitter();
+
+const products = new Products(events);
+const basket = new Basket(events);
+const buyer = new Buyer(events);
+
 const apiClient = new ApiClient(new Api(API_URL));
 
-// Основные элементы страницы
+// Основные элементы страницы и постоянные представления
 const gallery = ensureElement<HTMLElement>('.gallery');
-const header = new Header(ensureElement<HTMLElement>('.header'), events);
-const modal = new Modal(ensureElement<HTMLElement>('#modal-container'), events);
 
-let orderForm: OrderForm | null = null;
-let contactsForm: ContactsForm | null = null;
+const header = new Header(
+    ensureElement<HTMLElement>('.header'),
+    events
+);
 
-// Вспомогательные функции
-function updateBasketCounter(): void {
-    header.render({ count: basket.getCount() });
-}
+const modal = new Modal(
+    ensureElement<HTMLElement>('#modal-container')
+);
 
+const cardPreview = new CardPreview(events);
+const basketView = new BasketView(events);
+const orderForm = new OrderForm(events);
+const contactsForm = new ContactsForm(events);
+const success = new Success(events);
+
+// Получение ошибок валидации для выбранных полей покупателя
 function getErrors(fields: (keyof IBuyer)[]): string[] {
     const validation = buyer.validate();
 
@@ -54,96 +61,40 @@ function getErrors(fields: (keyof IBuyer)[]): string[] {
         .filter((error): error is string => Boolean(error));
 }
 
-// Отображение каталога
+// Создание карточек каталога
 function renderCatalog(): void {
     const cards = products.getProducts().map((product) => {
-        return new CardCatalog(events).render(product);
+        const card = new CardCatalog(() => {
+            events.emit('card:select', { id: product.id });
+        });
+
+        return card.render(product);
     });
 
     gallery.replaceChildren(...cards);
 }
 
-// Открытие карточки товара
-function showProduct(product: IProduct): void {
-    products.setSelectedProduct(product);
-
-    const card = new CardPreview(events);
-
-    modal.setContent(card.render({
-        ...product,
-        inBasket: basket.hasItem(product.id)
-    }));
-
-    modal.open();
-}
-
-// Открытие корзины
-function showBasket(): void {
+// Обновление содержимого представления корзины
+function updateBasketView(): void {
     const items = basket.getItems().map((product, index) => {
-        return new CardBasket(events).render({
+        const card = new CardBasket(() => {
+            events.emit('basket:remove', { id: product.id });
+        });
+
+        return card.render({
             ...product,
             index: index + 1
         });
     });
 
-    const view = new BasketView(events);
-
-    modal.setContent(view.render({
+    basketView.render({
         items,
         total: basket.getTotal()
-    }));
-
-    modal.open();
-}
-
-// Первый шаг оформления заказа
-function showOrderForm(): void {
-    orderForm = new OrderForm(events);
-    contactsForm = null;
-
-    const data = buyer.getBuyer();
-    const errors = getErrors(['payment', 'address']);
-
-    orderForm.update({
-        payment: data.payment,
-        address: data.address,
-        valid: errors.length === 0,
-        errors
     });
-
-    modal.setContent(orderForm.render());
-    modal.open();
-}
-
-// Второй шаг оформления заказа
-function showContactsForm(): void {
-    contactsForm = new ContactsForm(events);
-    orderForm = null;
-
-    const data = buyer.getBuyer();
-    const errors = getErrors(['email', 'phone']);
-
-    contactsForm.update({
-        email: data.email,
-        phone: data.phone,
-        valid: errors.length === 0,
-        errors
-    });
-
-    modal.setContent(contactsForm.render());
-    modal.open();
 }
 
 // Отправка заказа
 async function submitOrder(): Promise<void> {
-    const errors = Object.values(buyer.validate())
-        .filter((error): error is string => Boolean(error));
-
-    if (errors.length > 0 || basket.getCount() === 0) {
-        contactsForm?.update({ valid: false, errors });
-        return;
-    }
-
     const order: IOrderRequest = {
         ...buyer.getBuyer(),
         total: basket.getTotal(),
@@ -153,131 +104,195 @@ async function submitOrder(): Promise<void> {
     try {
         const response = await apiClient.createOrder(order);
 
+        // Очистка моделей вызовет события обновления представлений
         basket.clear();
         buyer.clear();
-        updateBasketCounter();
 
-        orderForm = null;
-        contactsForm = null;
+        modal.setContent(success.render({
+            total: response.total
+        }));
 
-        const success = new Success(events);
-        modal.setContent(success.render({ total: response.total }));
         modal.open();
     } catch (error: unknown) {
         const message = error instanceof Error
             ? error.message
             : String(error);
 
-        contactsForm?.update({
-            valid: false,
+        // Ошибка сервера не должна блокировать повторную отправку
+        contactsForm.update({
+            valid: true,
             errors: [message]
         });
     }
 }
 
-// Выбор товара
+// Обновление каталога после изменения модели Products
+events.on('products:changed', () => {
+    renderCatalog();
+});
+
+// Обновление превью после выбора товара в модели Products
+events.on('product:selected', () => {
+    const product = products.getSelectedProduct();
+
+    if (!product) {
+        return;
+    }
+
+    modal.setContent(cardPreview.render({
+        ...product,
+        inBasket: basket.hasItem(product.id)
+    }));
+
+    modal.open();
+});
+
+// Обновление всех представлений, зависящих от корзины
+events.on('basket:changed', () => {
+    header.render({
+        count: basket.getCount()
+    });
+
+    updateBasketView();
+
+    // Состояние кнопки превью тоже зависит от содержимого корзины
+    const product = products.getSelectedProduct();
+
+    if (product) {
+        cardPreview.render({
+            ...product,
+            inBasket: basket.hasItem(product.id)
+        });
+    }
+});
+
+// Обновление обеих форм после любого изменения модели Buyer
+events.on('buyer:changed', () => {
+    const data = buyer.getBuyer();
+
+    const orderErrors = getErrors(['payment', 'address']);
+    const contactsErrors = getErrors(['email', 'phone']);
+
+    orderForm.update({
+        payment: data.payment,
+        address: data.address,
+        valid: orderErrors.length === 0,
+        errors: orderErrors
+    });
+
+    contactsForm.update({
+        email: data.email,
+        phone: data.phone,
+        valid: contactsErrors.length === 0,
+        errors: contactsErrors
+    });
+});
+
+// Выбор товара в каталоге
 events.on<{ id: string }>('card:select', ({ id }) => {
     const product = products.getProductById(id);
 
-    if (product) showProduct(product);
+    if (product) {
+        products.setSelectedProduct(product);
+    }
 });
 
-// Добавление или удаление товара
-events.on<{ id: string }>('card:buy', ({ id }) => {
-    const product = products.getProductById(id);
+// Добавление или удаление выбранного товара
+events.on('card:buy', () => {
+    const product = products.getSelectedProduct();
 
-    if (!product || product.price === null) return;
+    if (!product || product.price === null) {
+        return;
+    }
 
-    if (basket.hasItem(id)) {
-        basket.removeItem(id);
+    if (basket.hasItem(product.id)) {
+        basket.removeItem(product.id);
     } else {
         basket.addItem(product);
     }
 
-    updateBasketCounter();
-    showProduct(product);
+    modal.close();
 });
 
-// Работа с корзиной
-events.on('basket:open', showBasket);
+// Открытие уже подготовленного представления корзины
+events.on('basket:open', () => {
+    modal.setContent(basketView.render());
+    modal.open();
+});
 
+// Удаление товара из корзины
 events.on<{ id: string }>('basket:remove', ({ id }) => {
     basket.removeItem(id);
-    updateBasketCounter();
-    showBasket();
 });
 
-events.on('basket:checkout', showOrderForm);
-
-// Изменение способа оплаты и адреса
-events.on<{ field: string; value: string }>('order:change', ({ field, value }) => {
-    if (field === 'payment') {
-        buyer.setBuyer({ payment: value as TPayment });
-    }
-
-    if (field === 'address') {
-        buyer.setBuyer({ address: value });
-    }
-
-    const data = buyer.getBuyer();
-    const errors = getErrors(['payment', 'address']);
-
-    orderForm?.update({
-        payment: data.payment,
-        address: data.address,
-        valid: errors.length === 0,
-        errors
-    });
+// Открытие первого шага оформления заказа
+events.on('basket:checkout', () => {
+    modal.setContent(orderForm.render());
+    modal.open();
 });
 
-// Переход к контактным данным
+// Изменение данных первого шага оформления заказа
+events.on<{ field: string; value: string }>(
+    'order:change',
+    ({ field, value }) => {
+        if (field === 'payment') {
+            buyer.setBuyer({
+                payment: value as TPayment
+            });
+        }
+
+        if (field === 'address') {
+            buyer.setBuyer({
+                address: value
+            });
+        }
+    }
+);
+
+// Переход ко второму шагу оформления заказа
 events.on('order:submit', () => {
-    const errors = getErrors(['payment', 'address']);
-
-    if (errors.length > 0) {
-        orderForm?.update({ valid: false, errors });
-        return;
-    }
-
-    showContactsForm();
+    modal.setContent(contactsForm.render());
+    modal.open();
 });
 
 // Изменение контактных данных
-events.on<{ field: string; value: string }>('contacts:change', ({ field, value }) => {
-    if (field === 'email') buyer.setBuyer({ email: value });
-    if (field === 'phone') buyer.setBuyer({ phone: value });
+events.on<{ field: string; value: string }>(
+    'contacts:change',
+    ({ field, value }) => {
+        if (field === 'email') {
+            buyer.setBuyer({
+                email: value
+            });
+        }
 
-    const data = buyer.getBuyer();
-    const errors = getErrors(['email', 'phone']);
+        if (field === 'phone') {
+            buyer.setBuyer({
+                phone: value
+            });
+        }
+    }
+);
 
-    contactsForm?.update({
-        email: data.email,
-        phone: data.phone,
-        valid: errors.length === 0,
-        errors
-    });
-});
-
-// Подтверждение заказа
+// Отправка заказа
 events.on('contacts:submit', () => {
     void submitOrder();
 });
 
-// Закрытие модальных окон
-events.on('modal:close', () => modal.close());
-events.on('success:close', () => modal.close());
+// Закрытие окна успешного оформления
+events.on('success:close', () => {
+    modal.close();
+});
 
-// Загрузка каталога с сервера
+// Загрузка каталога с сервера.
+// Отрисовка произойдёт в обработчике products:changed.
 async function loadProducts(): Promise<void> {
     try {
         const response = await apiClient.getProducts();
-
         products.setProducts(response.items);
-        renderCatalog();
     } catch {
-        gallery.textContent = 'Не удалось загрузить каталог. Попробуйте обновить страницу.';
+        gallery.textContent =
+            'Не удалось загрузить каталог. Попробуйте обновить страницу.';
     }
 }
 
-updateBasketCounter();
 void loadProducts();

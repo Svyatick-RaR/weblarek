@@ -1,4 +1,3 @@
-
 import { cloneTemplate } from '../../utils/utils';
 import { CDN_URL, categoryMap } from '../../utils/constants';
 import { Card } from './Card';
@@ -12,21 +11,30 @@ interface ICardPreview extends IProduct {
 export class CardPreview extends Card {
     private categoryElement: HTMLElement;
     private imageElement: HTMLImageElement;
+    private descriptionElement: HTMLElement;
     private buttonElement: HTMLButtonElement;
 
     constructor(private events: IEvents) {
         super(cloneTemplate<HTMLDivElement>('#card-preview'));
 
-        this.categoryElement = this.container.querySelector('.card__category') as HTMLElement;
-        this.imageElement = this.container.querySelector('.card__image') as HTMLImageElement;
-        this.buttonElement = this.container.querySelector('.card__button') as HTMLButtonElement;
+        this.categoryElement = this.container.querySelector(
+            '.card__category'
+        ) as HTMLElement;
+
+        this.imageElement = this.container.querySelector(
+            '.card__image'
+        ) as HTMLImageElement;
+
+        this.descriptionElement = this.container.querySelector(
+            '.card__text'
+        ) as HTMLElement;
+
+        this.buttonElement = this.container.querySelector(
+            '.card__button'
+        ) as HTMLButtonElement;
 
         this.buttonElement.addEventListener('click', () => {
-            const id = this.container.dataset.id;
-
-            if (id) {
-                this.events.emit('card:buy', { id });
-            }
+            this.events.emit('card:buy');
         });
     }
 
@@ -36,13 +44,17 @@ export class CardPreview extends Card {
         }
 
         this.setProductData(data);
-        this.container.dataset.id = data.id ?? '';
+
+        if (data.description !== undefined) {
+            this.descriptionElement.textContent = data.description;
+        }
 
         if (data.category) {
             this.categoryElement.textContent = data.category;
             this.categoryElement.className = 'card__category';
 
-            const categoryClass = categoryMap[data.category as keyof typeof categoryMap];
+            const categoryClass =
+                categoryMap[data.category as keyof typeof categoryMap];
 
             if (categoryClass) {
                 this.categoryElement.classList.add(categoryClass);

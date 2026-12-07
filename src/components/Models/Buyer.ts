@@ -1,4 +1,6 @@
-import { IBuyer } from '../../types';
+
+import type { IBuyer } from '../../types';
+import type { IEvents } from '../base/Events';
 
 export class Buyer {
     private buyer: IBuyer = {
@@ -8,12 +10,16 @@ export class Buyer {
         address: ''
     };
 
+    constructor(private events: IEvents) {}
+
     /** Сохранить данные покупателя */
     setBuyer(data: Partial<IBuyer>): void {
         this.buyer = {
             ...this.buyer,
             ...data
         };
+
+        this.events.emit('buyer:changed');
     }
 
     /** Получить данные покупателя */
@@ -29,9 +35,11 @@ export class Buyer {
             phone: '',
             address: ''
         };
+
+        this.events.emit('buyer:changed');
     }
 
-    /** Проверить заполнение данных покупателя */
+    /** Проверить заполнение и корректность данных покупателя */
     validate(): Partial<Record<keyof IBuyer, string>> {
         const errors: Partial<Record<keyof IBuyer, string>> = {};
 
@@ -39,16 +47,24 @@ export class Buyer {
             errors.payment = 'Не выбран способ оплаты';
         }
 
-        if (!this.buyer.email.trim()) {
-            errors.email = 'Не указан email';
-        }
-
-        if (!this.buyer.phone.trim()) {
-            errors.phone = 'Не указан телефон';
-        }
-
         if (!this.buyer.address.trim()) {
             errors.address = 'Не указан адрес';
+        }
+
+        const email = this.buyer.email.trim();
+
+        if (!email) {
+            errors.email = 'Не указан email';
+        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            errors.email = 'Введите корректный email';
+        }
+
+        const phone = this.buyer.phone.replace(/\D/g, '');
+
+        if (!phone) {
+            errors.phone = 'Не указан телефон';
+        } else if (!/^[78]\d{10}$/.test(phone)) {
+            errors.phone = 'Введите корректный номер телефона';
         }
 
         return errors;

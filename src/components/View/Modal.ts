@@ -1,5 +1,4 @@
 import { Component } from '../base/Component';
-import type { IEvents } from '../base/Events';
 
 interface IModal {
     content: HTMLElement;
@@ -9,19 +8,24 @@ export class Modal extends Component<IModal> {
     private closeButton: HTMLButtonElement;
     private content: HTMLElement;
 
-    constructor(container: HTMLElement, private events: IEvents) {
+    constructor(container: HTMLElement) {
         super(container);
 
-        this.closeButton = container.querySelector('.modal__close') as HTMLButtonElement;
-        this.content = container.querySelector('.modal__content') as HTMLElement;
+        this.closeButton = container.querySelector(
+            '.modal__close'
+        ) as HTMLButtonElement;
+
+        this.content = container.querySelector(
+            '.modal__content'
+        ) as HTMLElement;
 
         this.closeButton.addEventListener('click', () => {
-            this.events.emit('modal:close');
+            this.close();
         });
 
         this.container.addEventListener('click', (event: MouseEvent) => {
             if (event.target === this.container) {
-                this.events.emit('modal:close');
+                this.close();
             }
         });
     }

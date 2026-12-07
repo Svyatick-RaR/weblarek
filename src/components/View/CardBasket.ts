@@ -1,8 +1,6 @@
-
 import { cloneTemplate } from '../../utils/utils';
 import { Card } from './Card';
 import type { IProduct } from '../../types';
-import type { IEvents } from '../base/Events';
 
 interface ICardBasket extends IProduct {
     index?: number;
@@ -12,19 +10,18 @@ export class CardBasket extends Card {
     private indexElement: HTMLElement;
     private deleteButton: HTMLButtonElement;
 
-    constructor(private events: IEvents) {
+    constructor(onDelete: () => void) {
         super(cloneTemplate<HTMLLIElement>('#card-basket'));
 
-        this.indexElement = this.container.querySelector('.basket__item-index') as HTMLElement;
-        this.deleteButton = this.container.querySelector('.basket__item-delete') as HTMLButtonElement;
+        this.indexElement = this.container.querySelector(
+            '.basket__item-index'
+        ) as HTMLElement;
 
-        this.deleteButton.addEventListener('click', () => {
-            const id = this.container.dataset.id;
+        this.deleteButton = this.container.querySelector(
+            '.basket__item-delete'
+        ) as HTMLButtonElement;
 
-            if (id) {
-                this.events.emit('basket:remove', { id });
-            }
-        });
+        this.deleteButton.addEventListener('click', onDelete);
     }
 
     render(data?: Partial<ICardBasket>): HTMLElement {
@@ -33,7 +30,6 @@ export class CardBasket extends Card {
         }
 
         this.setProductData(data);
-        this.container.dataset.id = data.id ?? '';
         this.indexElement.textContent = String(data.index ?? '');
 
         return this.container;
